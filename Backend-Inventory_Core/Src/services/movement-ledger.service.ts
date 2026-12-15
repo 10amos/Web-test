@@ -57,6 +57,17 @@ export interface MovementRecord {
   referenceId: string | null;
   notes: string | null;
   createdAt: string;
+  siteCode?: string;
+  siteName?: string;
+  locationCode?: string | null;
+  locationName?: string | null;
+  itemCode?: string;
+  sku?: string;
+  variantName?: string;
+  brand?: string | null;
+  modelName?: string | null;
+  actorName?: string;
+  actorEmail?: string;
 }
 
 export interface StockOnHandFilter {
@@ -73,6 +84,7 @@ export interface StockOnHandRow {
   siteId: string;
   siteCode: string;
   siteName: string;
+  siteType?: string;
   locationId: string | null;
   locationCode: string | null;
   locationName: string | null;
@@ -92,6 +104,7 @@ export interface MovementHistoryFilter {
   allowedSiteIds?: string[];
   locationId?: string;
   itemVariantId?: string;
+  productId?: string;
   unitId?: string;
   movementType?: MovementType;
   actorUserId?: string;
@@ -321,8 +334,28 @@ async function appendMovementWithClient(
     ],
   );
 
+  const movement = insRes.rows[0];
+  await client.query(
+    `SELECT pg_notify('stock_updates', json_build_object(
+       'companyId', $1::text,
+       'siteId', $2::text,
+       'locationId', $3::text,
+       'itemId', $4::text,
+       'productId', $5::text,
+       'stockStatus', $6::text,
+       'stock', $7::integer,
+       'lastMovementId', $8::text,
+       'updatedAt', clock_timestamp(),
+       'revision', nextval('stock_update_revision_seq')::text
+     )::text)`,
+    [
+      companyId, siteId, locationId, resolved.itemVariantId, resolved.productId,
+      stockStatus, nextOnHand, movement.id,
+    ],
+  );
+
   return {
-    movement: insRes.rows[0],
+    movement,
     derivedStockOnHand: nextOnHand,
   };
 }
@@ -402,6 +435,7 @@ export async function deriveStockOnHand(
        sm.site_id AS "siteId",
        s.code AS "siteCode",
        s.name AS "siteName",
+       s.site_type AS "siteType",
        sm.location_id AS "locationId",
        l.code AS "locationCode",
        l.name AS "locationName",
@@ -421,7 +455,7 @@ export async function deriveStockOnHand(
      LEFT JOIN products p ON p.id = sm.product_id
      WHERE ${conditions.join(' AND ')}
      GROUP BY
-       sm.company_id, sm.site_id, s.code, s.name,
+       sm.company_id, sm.site_id, s.code, s.name, s.site_type,
        sm.location_id, l.code, l.name,
        sm.item_variant_id, iv.item_code, iv.sku, iv.variant_name,
        sm.product_id, p.brand, p.model_name, sm.stock_status
@@ -460,6 +494,11 @@ export async function listMovements(
   if (filters.itemVariantId) {
     params.push(filters.itemVariantId);
     conditions.push(`sm.item_variant_id = $${params.length}`);
+  }
+
+  if (filters.productId) {
+    params.push(filters.productId);
+    conditions.push(`sm.product_id = $${params.length}`);
   }
 
   if (filters.unitId) {
@@ -512,8 +551,24 @@ export async function listMovements(
        sm.reference_type AS "referenceType",
        sm.reference_id AS "referenceId",
        sm.notes,
-       sm.created_at AS "createdAt"
+       sm.created_at AS "createdAt",
+       s.code AS "siteCode",
+       s.name AS "siteName",
+       l.code AS "locationCode",
+       l.name AS "locationName",
+       iv.item_code AS "itemCode",
+       iv.sku,
+       iv.variant_name AS "variantName",
+       p.brand,
+       p.model_name AS "modelName",
+       u.full_name AS "actorName",
+       u.email AS "actorEmail"
      FROM stock_movements sm
+     JOIN sites s ON s.id = sm.site_id
+     LEFT JOIN locations l ON l.id = sm.location_id
+     JOIN item_variants iv ON iv.id = sm.item_variant_id
+     LEFT JOIN products p ON p.id = sm.product_id
+     JOIN users u ON u.id = sm.actor_user_id
      WHERE ${conditions.join(' AND ')}
      ORDER BY sm.created_at DESC, sm.id DESC
      LIMIT $${dataParams.length - 1} OFFSET $${dataParams.length}`,

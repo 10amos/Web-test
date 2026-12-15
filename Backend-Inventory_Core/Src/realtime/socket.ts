@@ -8,7 +8,13 @@ const JWT_SECRET = process.env.JWT_SECRET || 'stockroom_dev_secret_change_in_pro
 
 export interface StockUpdatedPayload {
   companyId: string;
-  source: 'receipt' | 'transfer_dispatch' | 'transfer_receive' | 'count_approve' | 'legacy_import';
+  source:
+    | 'receipt'
+    | 'ledger_movement'
+    | 'transfer_dispatch'
+    | 'transfer_receive'
+    | 'count_approve'
+    | 'legacy_import';
   productId?: string;
   siteId?: string;
   quantityDelta?: number;
@@ -63,9 +69,17 @@ export function companySiteRoom(companyId: string, siteId: string): string {
 }
 
 export function initSocketServer(httpServer: HttpServer): Server {
+  const allowedOrigins = new Set(
+    (process.env.FRONTEND_URL || 'http://localhost:5173,http://127.0.0.1:5173')
+      .split(',')
+      .map((origin) => origin.trim())
+      .filter(Boolean),
+  );
   io = new Server(httpServer, {
     cors: {
-      origin: '*',
+      origin: (origin, callback) => {
+        callback(null, !origin || allowedOrigins.has(origin));
+      },
       methods: ['GET', 'POST'],
     },
   });
@@ -151,11 +165,32 @@ export function emitStockUpdated(
   payload: Omit<StockUpdatedPayload, 'companyId' | 'timestamp'>,
 ): void {
   if (!io) return;
-  io.to(companyRoom(companyId)).emit('stock:updated', {
+  io.to(companyRoom(companyId)).emit('stock:invalidated', {
     ...payload,
     companyId,
     timestamp: new Date().toISOString(),
   } satisfies StockUpdatedPayload);
+}
+
+export interface CommittedStockUpdate {
+  companyId: string;
+  siteId: string;
+  locationId: string | null;
+  itemId: string;
+  productId: string;
+  stockStatus: string;
+  stock: number;
+  lastMovementId: string;
+  updatedAt: string;
+  revision: string;
+}
+
+export function emitCommittedStockUpdate(payload: CommittedStockUpdate): void {
+  io?.to(companySiteRoom(payload.companyId, payload.siteId)).emit('stock:updated', payload);
+}
+
+export function emitStockResync(): void {
+  io?.emit('stock:resync');
 }
 
 export function emitUnitStatusChanged(
